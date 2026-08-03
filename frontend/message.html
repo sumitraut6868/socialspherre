@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Messages | SocialSphere</title>
+  <link rel="stylesheet" href="/css/dashboard.css">
+  <script src="/js/api.js"></script>
+</head>
+<body>
+<header class="topbar">
+  <nav class="navwrap">
+    <a class="brand" href="/"><span class="brandmark">🌐</span><span>SocialSphere</span></a>
+    <div class="navlinks">
+      <a href="/feed">🏠 <span>Feed</span></a>
+      <a href="/search">🔎 <span>Search</span></a>
+      <a href="/create-post">➕ <span>Create</span></a>
+      <a class="active message-link" href="/messages">✉️ <span>Messages</span><b class="message-badge hidden">0</b></a>
+      <a class="notification-link" href="/notifications">🔔 <span>Alerts</span><b class="notification-badge hidden">0</b></a>
+      <a href="/profile">👤 <span>Profile</span></a>
+      <button onclick="logout()">↪ <span>Logout</span></button>
+    </div>
+  </nav>
+</header>
+
+<main class="shell messages-shell">
+  <section class="glass messenger">
+    <aside class="conversation-sidebar">
+      <div class="conversation-sidebar-head">
+        <div>
+          <span class="eyebrow">✉️ Direct messages</span>
+          <h1>Messages</h1>
+        </div>
+        <button class="new-chat-button" type="button" onclick="toggleNewChat()" title="New message">＋</button>
+      </div>
+
+      <div class="new-chat-panel hidden" id="newChatPanel">
+        <input id="userSearch" placeholder="Search people to message..." autocomplete="off">
+        <div id="userSearchResults"></div>
+      </div>
+
+      <div class="conversation-list" id="conversationList">
+        <div class="empty">Loading conversations...</div>
+      </div>
+    </aside>
+
+    <section class="chat-panel" id="chatPanel">
+      <div class="chat-empty" id="chatEmpty">
+        <div class="chat-empty-icon">💬</div>
+        <h2>Your messages</h2>
+        <p>Select a conversation or find someone new to message.</p>
+        <button class="btn" type="button" onclick="toggleNewChat(true)">Start a conversation</button>
+      </div>
+
+      <div class="chat-active hidden" id="chatActive">
+        <header class="chat-header">
+          <button class="mobile-back" type="button" onclick="closeMobileChat()">←</button>
+          <a id="chatProfileLink" class="chat-person" href="#">
+            <img class="avatar" id="chatAvatar" alt="">
+            <span><strong id="chatName">User</strong><small id="chatUsername">@username</small></span>
+          </a>
+        </header>
+        <div class="message-stream" id="messageStream"><div class="empty">Loading messages...</div></div>
+        <form class="message-composer" id="messageForm">
+          <textarea id="messageInput" maxlength="4000" rows="1" placeholder="Write a message..." required></textarea>
+          <button class="send-message-button" id="sendButton" type="submit">➤</button>
+        </form>
+      </div>
+    </section>
+  </section>
+</main>
+
+<div class="toast" id="toast"></div>
+<script>
+const conversationList = document.getElementById('conversationList');
+const stream = document.getElementById('messageStream');
+const toast = document.getElementById('toast');
+const searchInput = document.getElementById('userSearch');
+const searchResults = document.getElementById('userSearchResults');
+const messageInput = document.getElementById('messageInput');
+const messageForm = document.getElementById('messageForm');
+let currentUser = null;
+let selectedUserId = Number(new URLSearchParams(location.search).get('user_id')) || null;
+let selectedUser = null;
+let searchTimer = null;
+let lastMessageSignature = '';
+const foundUsers = new Map();
+
+function notify(message) {
+  toast.textContent = message;
+  toast.classList.add('show');
+  setTimeout(() => toast.classList.remove('show'), 2500);
+}
+
+function toggleNewChat(forceOpen = false) {
+  const panel = document.getElementById('newChatPanel');
+  panel.classList.toggle('hidden', forceOpen ? false : !panel.classList.contains('hidden'));
+  if (!panel.classList.contains('hidden')) searchInput.focus();
+}
+
+function conversationRow(item) {
+  const active = item.user_id === selectedUserId ? 'active' : '';
+  const prefix = item.last_message_sent_by_me ? 'You: ' : '';
+  return `<button class="conversation-row ${active}" type="button" onclick="openConversation(${item.user_id})">
+    <img class="avatar" src="${fileUrl(item.profile_image, item.full_name || item.username)}" alt="">
+    <span class="conversation-copy">
+      <span class="conversation-title"><strong>${escapeHtml(item.full_name || item.username)}</strong><small>${new Date(item.last_message_at).toLocaleDateString()}</small></span>
+      <span class="conversation-preview">${escapeHtml(prefix + item.last_message)}</span>
+    </span>
+    ${item.unread_count ? `<b class="conversation-unread">${item.unread_count > 99 ? '99+' : item.unread_count}</b>` : ''}
+  </button>`;
+}
+
+async function loadConversations() {
+  try {
+    const items = await api('/api/messages/conversations');
+    conversationList.innerHTML = items.length
+      ? items.map(conversationRow).join('')
+      : '<div class="empty"><div class="icon">✉️</div><h3>No messages yet</h3><p>Search for someone and say hello.</p></div>';
+  } catch (error) {
+    conversationList.innerHTML = `<div class="empty">${escapeHtml(error.message)}</div>`;
+  }
+}
+
+function messageBubble(message) {
+  const mine = message.sender_id === currentUser.id;
+  return `<div class="message-line ${mine ? 'mine' : 'theirs'}" id="message-${message.id}">
+    <div class="message-bubble">
+      <p>${escapeHtml(message.text)}</p>
+      <small>${new Date(message.created_at).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'})}${mine ? (message.is_read ? ' · Seen' : ' · Sent') : ''}</small>
+    </div>
+    ${mine ? `<button class="message-delete" type="button" onclick="deleteMessage(${message.id})" title="Delete message">✕</button>` : ''}
+  </div>`;
+}
+
+function renderMessages(messages, forceScroll = false) {
+  const signature = messages.map(item => `${item.id}:${item.is_read}`).join('|');
+  if (signature === lastMessageSignature && !forceScroll) return;
+  const nearBottom = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 130;
+  lastMessageSignature = signature;
+  stream.innerHTML = messages.length
+    ? messages.map(messageBubble).join('')
+    : `<div class="chat-intro"><img class="avatar" src="${fileUrl(selectedUser.profile_image, selectedUser.full_name || selectedUser.username)}" alt=""><h3>${escapeHtml(selectedUser.full_name || selectedUser.username)}</h3><p>This is the beginning of your conversation. Say hello 👋</p></div>`;
+  if (forceScroll || nearBottom) stream.scrollTop = stream.scrollHeight;
+}
+
+async function resolveUser(userId) {
+  const profile = await api(`/api/users/${userId}`);
+  return profile.user;
+}
+
+async function openConversation(userId, suppliedUser = null) {
+  if (userId === currentUser.id) return;
+  selectedUserId = Number(userId);
+  selectedUser = suppliedUser || await resolveUser(selectedUserId);
+  history.replaceState({}, '', `/messages?user_id=${selectedUserId}`);
+
+  document.getElementById('chatEmpty').classList.add('hidden');
+  document.getElementById('chatActive').classList.remove('hidden');
+  document.querySelector('.messenger').classList.add('chat-open');
+  document.getElementById('chatAvatar').src = fileUrl(selectedUser.profile_image, selectedUser.full_name || selectedUser.username);
+  document.getElementById('chatName').textContent = selectedUser.full_name || selectedUser.username;
+  document.getElementById('chatUsername').textContent = '@' + selectedUser.username;
+  document.getElementById('chatProfileLink').href = `/profile?user_id=${selectedUser.id}`;
+  stream.innerHTML = '<div class="empty">Loading messages...</div>';
+  lastMessageSignature = '';
+  await loadMessages(true);
+  await Promise.all([loadConversations(), refreshMessageBadge(), refreshNotificationBadge()]);
+  messageInput.focus();
+}
+
+async function loadMessages(forceScroll = false) {
+  if (!selectedUserId || !currentUser) return;
+  try {
+    const messages = await api(`/api/messages/users/${selectedUserId}`);
+    renderMessages(messages, forceScroll);
+  } catch (error) {
+    stream.innerHTML = `<div class="empty">${escapeHtml(error.message)}</div>`;
+  }
+}
+
+async function sendMessage(event) {
+  event.preventDefault();
+  if (!selectedUserId) return;
+  const text = messageInput.value.trim();
+  if (!text) return;
+  const button = document.getElementById('sendButton');
+  button.disabled = true;
+  messageInput.disabled = true;
+  try {
+    await api(`/api/messages/users/${selectedUserId}`, {
+      method: 'POST',
+      body: JSON.stringify({text})
+    });
+    messageInput.value = '';
+    messageInput.style.height = 'auto';
+    await Promise.all([loadMessages(true), loadConversations()]);
+  } catch (error) {
+    notify(error.message);
+  } finally {
+    button.disabled = false;
+    messageInput.disabled = false;
+    messageInput.focus();
+  }
+}
+
+async function deleteMessage(messageId) {
+  if (!confirm('Delete this message?')) return;
+  try {
+    await api(`/api/messages/${messageId}`, {method: 'DELETE'});
+    lastMessageSignature = '';
+    await Promise.all([loadMessages(), loadConversations()]);
+  } catch (error) {
+    notify(error.message);
+  }
+}
+
+function searchUserRow(user) {
+  foundUsers.set(user.id, user);
+  return `<button class="new-chat-user" type="button" onclick="openSearchUser(${user.id})">
+    <img class="avatar" src="${fileUrl(user.profile_image, user.full_name || user.username)}" alt="">
+    <span><strong>${escapeHtml(user.full_name || user.username)}</strong><small>@${escapeHtml(user.username)}</small></span>
+  </button>`;
+}
+
+function openSearchUser(userId) {
+  const user = foundUsers.get(Number(userId));
+  if (user) startWithUser(user);
+}
+
+async function searchUsers() {
+  const q = searchInput.value.trim();
+  if (!q) {
+    searchResults.innerHTML = '';
+    return;
+  }
+  foundUsers.clear();
+  searchResults.innerHTML = '<div class="small-loading">Searching...</div>';
+  try {
+    const users = await api(`/api/users/search?q=${encodeURIComponent(q)}`);
+    searchResults.innerHTML = users.length
+      ? users.map(searchUserRow).join('')
+      : '<div class="small-loading">No users found.</div>';
+  } catch (error) {
+    searchResults.innerHTML = `<div class="small-loading">${escapeHtml(error.message)}</div>`;
+  }
+}
+
+function startWithUser(user) {
+  document.getElementById('newChatPanel').classList.add('hidden');
+  searchInput.value = '';
+  searchResults.innerHTML = '';
+  openConversation(user.id, user);
+}
+
+function closeMobileChat() {
+  document.querySelector('.messenger').classList.remove('chat-open');
+}
+
+messageForm.addEventListener('submit', sendMessage);
+messageInput.addEventListener('input', () => {
+  messageInput.style.height = 'auto';
+  messageInput.style.height = Math.min(messageInput.scrollHeight, 150) + 'px';
+});
+searchInput.addEventListener('input', () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(searchUsers, 300);
+});
+
+async function start() {
+  currentUser = await ensureAuthenticated();
+  if (!currentUser) return;
+  await loadConversations();
+  if (selectedUserId && selectedUserId !== currentUser.id) {
+    try { await openConversation(selectedUserId); }
+    catch (error) { notify(error.message); }
+  }
+}
+
+start();
+window.setInterval(async () => {
+  if (document.hidden || !currentUser) return;
+  if (selectedUserId) await loadMessages();
+  await loadConversations();
+  await refreshNavigationBadges();
+}, 3500);
+</script>
+</body>
+</html>

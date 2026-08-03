@@ -1,0 +1,16 @@
+fastapi
+uvicorn
+sqlalchemy
+alembic
+pymysql
+python-jose
+passlib[bcrypt]
+bcrypt
+python-dotenv
+pydantic
+pydantic-settings
+python-multipart
+jinja2
+aiofiles
+websockets
+email-validator

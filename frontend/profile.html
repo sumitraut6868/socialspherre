@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Profile | SocialSphere</title>
+  <link rel="stylesheet" href="/css/dashboard.css">
+  <script src="/js/api.js"></script>
+</head>
+<body>
+<header class="topbar">
+  <nav class="navwrap">
+    <a class="brand" href="/"><span class="brandmark">🌐</span><span>SocialSphere</span></a>
+    <div class="navlinks">
+      <a href="/feed">🏠 <span>Feed</span></a>
+      <a href="/search">🔎 <span>Search</span></a>
+      <a href="/create-post">➕ <span>Create</span></a>
+      <a class="message-link" href="/messages">✉️ <span>Messages</span><b class="message-badge hidden">0</b></a><a class="notification-link" href="/notifications">🔔 <span>Alerts</span><b class="notification-badge hidden">0</b></a>
+      <a class="active" href="/profile">👤 <span>Profile</span></a>
+      <button onclick="logout()">↪ <span>Logout</span></button>
+    </div>
+  </nav>
+</header>
+
+<main class="shell">
+  <section class="glass">
+    <div class="profile-cover"></div>
+    <div class="profile-main">
+      <div class="profile-row">
+        <img id="avatar" class="avatar" alt="Profile">
+        <div class="profile-info">
+          <h1 id="name">Loading...</h1>
+          <p id="username">@username</p>
+        </div>
+        <div class="profile-actions" id="profileActions"></div>
+      </div>
+
+      <p class="bio" id="bio">Tell your community about yourself.</p>
+      <p class="muted" id="details"></p>
+
+      <div class="stats profile-stats" style="max-width:560px">
+        <button class="stat stat-button" type="button" id="postsStat">
+          <b id="postsCount">0</b><span>Posts</span>
+        </button>
+        <button class="stat stat-button" type="button" onclick="openPeople('followers')">
+          <b id="followersCount">0</b><span>Followers</span>
+        </button>
+        <button class="stat stat-button" type="button" onclick="openPeople('following')">
+          <b id="followingCount">0</b><span>Following</span>
+        </button>
+      </div>
+    </div>
+  </section>
+
+  <section style="margin-top:28px">
+    <div class="section-title">
+      <h2>Recent Posts</h2>
+      <a class="btn hidden" id="newPostButton" href="/create-post">New Post</a>
+    </div>
+    <div class="post-grid" id="postGrid"></div>
+  </section>
+</main>
+
+<div class="modal-backdrop hidden" id="peopleModal" onclick="closePeople(event)">
+  <section class="glass people-modal" onclick="event.stopPropagation()">
+    <div class="modal-head">
+      <h2 id="peopleTitle">Followers</h2>
+      <button class="modal-close" type="button" onclick="closePeople()">✕</button>
+    </div>
+    <div id="peopleList"><div class="empty">Loading...</div></div>
+  </section>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+if (!token()) backendPage('/login');
+
+const grid = document.getElementById('postGrid');
+const toast = document.getElementById('toast');
+const params = new URLSearchParams(window.location.search);
+let viewedUserId = Number(params.get('user_id')) || null;
+let currentUser = null;
+let currentProfile = null;
+
+const ui = {
+  avatar: document.getElementById('avatar'),
+  name: document.getElementById('name'),
+  username: document.getElementById('username'),
+  bio: document.getElementById('bio'),
+  details: document.getElementById('details'),
+  posts: document.getElementById('postsCount'),
+  followers: document.getElementById('followersCount'),
+  following: document.getElementById('followingCount'),
+  actions: document.getElementById('profileActions')
+};
+
+function notify(message) {
+  toast.textContent = message;
+  toast.classList.add('show');
+  setTimeout(() => toast.classList.remove('show'), 2500);
+}
+
+function renderActions() {
+  if (!currentProfile || !currentUser) return;
+  if (currentProfile.is_me) {
+    ui.actions.innerHTML = '<a class="btn" href="/edit-profile">✏️ Edit Profile</a>';
+    document.getElementById('newPostButton').classList.remove('hidden');
+  } else {
+    ui.actions.innerHTML = `
+      <a class="btn secondary" href="/messages?user_id=${viewedUserId}">✉️ Message</a>
+      <button class="btn ${currentProfile.is_following ? 'secondary' : ''}" id="followButton" onclick="toggleFollow()">
+        ${currentProfile.is_following ? '✓ Following' : '➕ Follow'}
+      </button>`;
+  }
+}
+
+async function toggleFollow() {
+  const button = document.getElementById('followButton');
+  if (!button || !viewedUserId) return;
+  button.disabled = true;
+  try {
+    const result = await api(`/api/users/${viewedUserId}/follow`, {method: 'POST'});
+    currentProfile.is_following = result.following;
+    ui.followers.textContent = result.followers_count;
+    renderActions();
+    notify(result.following ? 'You are now following this user' : 'User unfollowed');
+  } catch (error) {
+    notify(error.message);
+    button.disabled = false;
+  }
+}
+
+function personRow(user) {
+  const label = user.is_following ? 'Following' : 'Follow';
+  return `<div class="user-result">
+    <a class="user-result-link" href="/profile?user_id=${user.id}">
+      <img class="avatar" src="${fileUrl(user.profile_image, user.full_name || user.username)}" alt="">
+      <div class="info">
+        <strong>${escapeHtml(user.full_name || user.username)}</strong>
+        <span>@${escapeHtml(user.username)}</span>
+      </div>
+    </a>
+    ${user.id !== currentUser.id ? `<button class="btn secondary compact" onclick="togglePersonFollow(${user.id}, this)">${label}</button>` : '<span class="muted">You</span>'}
+  </div>`;
+}
+
+async function togglePersonFollow(userId, button) {
+  button.disabled = true;
+  try {
+    const result = await api(`/api/users/${userId}/follow`, {method: 'POST'});
+    button.textContent = result.following ? 'Following' : 'Follow';
+    notify(result.following ? 'User followed' : 'User unfollowed');
+    if (userId === viewedUserId) {
+      currentProfile.is_following = result.following;
+      ui.followers.textContent = result.followers_count;
+      renderActions();
+    }
+  } catch (error) {
+    notify(error.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function openPeople(type) {
+  if (!viewedUserId) return;
+  document.getElementById('peopleTitle').textContent = type === 'followers' ? 'Followers' : 'Following';
+  document.getElementById('peopleList').innerHTML = '<div class="empty">Loading...</div>';
+  document.getElementById('peopleModal').classList.remove('hidden');
+  document.body.classList.add('modal-open');
+  try {
+    const users = await api(`/api/users/${viewedUserId}/${type}`);
+    document.getElementById('peopleList').innerHTML = users.length
+      ? users.map(personRow).join('')
+      : `<div class="empty"><div class="icon">👥</div>No ${type} yet.</div>`;
+  } catch (error) {
+    document.getElementById('peopleList').innerHTML = `<div class="empty">${escapeHtml(error.message)}</div>`;
+  }
+}
+
+function closePeople(event) {
+  if (event && event.target !== event.currentTarget) return;
+  document.getElementById('peopleModal').classList.add('hidden');
+  document.body.classList.remove('modal-open');
+}
+
+async function load() {
+  try {
+    currentUser = await api('/api/auth/me');
+    viewedUserId = viewedUserId || currentUser.id;
+    currentProfile = await api(`/api/users/${viewedUserId}`);
+    const user = currentProfile.user;
+    const posts = await api(`/api/posts/user/${viewedUserId}`);
+
+    ui.avatar.src = fileUrl(user.profile_image, user.full_name || user.username);
+    ui.name.textContent = user.full_name || user.username;
+    ui.username.textContent = '@' + user.username;
+    ui.bio.textContent = user.bio || 'This user has not added a bio yet.';
+    ui.details.textContent = [
+      user.location ? `📍 ${user.location}` : '',
+      user.website ? `🔗 ${user.website}` : ''
+    ].filter(Boolean).join('   ');
+    ui.posts.textContent = currentProfile.posts_count;
+    ui.followers.textContent = currentProfile.followers_count;
+    ui.following.textContent = currentProfile.following_count;
+    renderActions();
+
+    document.title = `${user.full_name || user.username} | SocialSphere`;
+    grid.innerHTML = posts.length
+      ? posts.map(post => `<article class="post-tile">${post.image
+          ? `<img src="${fileUrl(post.image)}" alt="Post">`
+          : `<div class="caption-tile">${escapeHtml(post.caption || 'Post')}</div>`}</article>`).join('')
+      : `<div class="glass empty" style="grid-column:1/-1"><div class="icon">📷</div><h3>No posts yet</h3>${currentProfile.is_me ? '<a class="btn" href="/create-post">Create your first post</a>' : ''}</div>`;
+  } catch (error) {
+    notify(error.message);
+  }
+}
+
+load();
+</script>
+</body>
+</html>
